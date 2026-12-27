@@ -43,14 +43,38 @@ jobs:
           KS_FILE="$RUNNER_TEMP/scene-scope-upload.p12"
           printf '%s' "$KS_B64" | tr -d ' \t\r\n' | base64 -d > "$KS_FILE"
           echo "Decoded keystore size: $(wc -c < "$KS_FILE") bytes"
-          DETECTED_ALIAS=$(keytool -list -keystore "$KS_FILE" -storetype PKCS12 -storepass "$KS_PASS" | awk -F',' '/PrivateKeyEntry/{print $1; exit}')
+          echo "Decoded keystore sha256: $(sha256sum "$KS_FILE" | awk '{print $1}')"
+          echo "Secret lengths (values hidden): KS_PASS_LEN=${#KS_PASS}, KS_ALIAS_LEN=${#KS_ALIAS}"
+
+          if ! KT_LIST=$(keytool -list -keystore "$KS_FILE" -storetype PKCS12 -storepass:env KS_PASS 2>&1); then
+            echo "::error::keytool -list failed with raw KS_PASS:"
+            echo "$KT_LIST"
+            # Also check whether stripping whitespace fixes it (still never printing secret)
+            export KS_PASS_TRIM=$(printf '%s' "$KS_PASS" | tr -d '\r\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+            echo "Trimmed KS_PASS_LEN=${#KS_PASS_TRIM}"
+            if [ "$KS_PASS_TRIM" != "$KS_PASS" ] && keytool -list -keystore "$KS_FILE" -storetype PKCS12 -storepass:env KS_PASS_TRIM > /dev/null 2>&1; then
+              echo "::error::SCENE_KEYSTORE_PASS has leading/trailing whitespace or newline! Please re-save secret trimmed."
+            fi
+            exit 1
+          fi
+          echo "=== keytool -list ==="
+          echo "$KT_LIST"
+
+          DETECTED_ALIAS=$(printf '%s\n' "$KT_LIST" | awk -F',' '/PrivateKeyEntry/{print $1; exit}')
           if [ -z "$DETECTED_ALIAS" ]; then
-            echo "::error::No PrivateKeyEntry found in decoded PKCS12 keystore (check secret or password)."
+            echo "::error::No PrivateKeyEntry found in decoded PKCS12 keystore."
             exit 1
           fi
           ALIAS="${KS_ALIAS:-$DETECTED_ALIAS}"
-          # Verify the chosen alias actually resolves in the keystore (and print public cert fingerprints only)
-          keytool -list -v -keystore "$KS_FILE" -storetype PKCS12 -storepass "$KS_PASS" -alias "$ALIAS" | grep -E "Alias name:|Entry type:|Owner:|Valid from:|SHA1:|SHA256:"
+          echo "Using detected/configured alias."
+
+          if ! KT_VERBOSE=$(keytool -list -v -keystore "$KS_FILE" -storetype PKCS12 -storepass:env KS_PASS -alias "$ALIAS" 2>&1); then
+            echo "::error::keytool -list -v failed for configured alias (will show output):"
+            echo "$KT_VERBOSE"
+            exit 1
+          fi
+          printf '%s\n' "$KT_VERBOSE" | grep -E "Alias name:|Entry type:|Owner:|Valid from:|SHA1:|SHA256:" || true
+
           echo "SCENE_KEYSTORE_PATH=$KS_FILE" >> "$GITHUB_ENV"
           echo "SCENE_KEY_ALIAS_RESOLVED=$ALIAS" >> "$GITHUB_ENV"
           echo "Permanent keystore validated successfully."
