@@ -60,16 +60,22 @@ jobs:
           echo "=== keytool -list ==="
           echo "$KT_LIST"
 
-          DETECTED_ALIAS=$(printf '%s\n' "$KT_LIST" | awk -F',' '/PrivateKeyEntry/{print $1; exit}')
+          DETECTED_ALIAS=$(printf '%s\n' "$KT_LIST" | awk -F',' '/PrivateKeyEntry/{print $1; exit}' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
           if [ -z "$DETECTED_ALIAS" ]; then
             echo "::error::No PrivateKeyEntry found in decoded PKCS12 keystore."
             exit 1
           fi
-          ALIAS="${KS_ALIAS:-$DETECTED_ALIAS}"
-          echo "Using detected/configured alias."
+          # Prefer configured SCENE_KEY_ALIAS only if it actually exists; otherwise use the keystore's real detected alias (e.g. "1" from .NET PKCS12 export).
+          if [ -n "$KS_ALIAS" ] && keytool -list -keystore "$KS_FILE" -storetype PKCS12 -storepass:env KS_PASS -alias "$KS_ALIAS" > /dev/null 2>&1; then
+            ALIAS="$KS_ALIAS"
+            echo "Using configured SCENE_KEY_ALIAS."
+          else
+            ALIAS="$DETECTED_ALIAS"
+            echo "::notice::Configured SCENE_KEY_ALIAS not found in PKCS12; using sole detected PrivateKeyEntry alias: $ALIAS"
+          fi
 
           if ! KT_VERBOSE=$(keytool -list -v -keystore "$KS_FILE" -storetype PKCS12 -storepass:env KS_PASS -alias "$ALIAS" 2>&1); then
-            echo "::error::keytool -list -v failed for configured alias (will show output):"
+            echo "::error::keytool -list -v failed for alias '$ALIAS':"
             echo "$KT_VERBOSE"
             exit 1
           fi
@@ -77,7 +83,7 @@ jobs:
 
           echo "SCENE_KEYSTORE_PATH=$KS_FILE" >> "$GITHUB_ENV"
           echo "SCENE_KEY_ALIAS_RESOLVED=$ALIAS" >> "$GITHUB_ENV"
-          echo "Permanent keystore validated successfully."
+          echo "Permanent keystore validated successfully (alias=$ALIAS)."
 
       - name: Install Android API 35 & Build Tools
         run: |
