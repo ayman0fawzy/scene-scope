@@ -30,25 +30,30 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Decode permanent signing keystore (if configured in GitHub Secrets)
+      - name: Decode and validate permanent signing keystore
         env:
           KS_B64: ${{ secrets.SCENE_KEYSTORE_B64 }}
           KS_PASS: ${{ secrets.SCENE_KEYSTORE_PASS }}
           KS_ALIAS: ${{ secrets.SCENE_KEY_ALIAS }}
         run: |
-          if [ -n "$KS_B64" ] && [ -n "$KS_PASS" ]; then
-            echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/scene-scope-upload.p12"
-            ALIAS="$KS_ALIAS"
-            if [ -z "$ALIAS" ]; then
-              ALIAS=$(keytool -list -keystore "$RUNNER_TEMP/scene-scope-upload.p12" -storetype PKCS12 -storepass "$KS_PASS" | awk -F',' '/PrivateKeyEntry/{print $1; exit}')
-            fi
-            echo "SCENE_KEYSTORE_PATH=$RUNNER_TEMP/scene-scope-upload.p12" >> "$GITHUB_ENV"
-            echo "SCENE_KEYSTORE_PASS=$KS_PASS" >> "$GITHUB_ENV"
-            echo "SCENE_KEYSTORE_ALIAS=${ALIAS:-scenescope}" >> "$GITHUB_ENV"
-            echo "Permanent keystore enabled (alias=${ALIAS:-scenescope})"
-          else
-            echo "::warning::SCENE_KEYSTORE_B64 secret not set yet — building with ephemeral debug key / unsigned release."
+          if [ -z "$KS_B64" ] || [ -z "$KS_PASS" ]; then
+            echo "::error::Missing SCENE_KEYSTORE_B64 or SCENE_KEYSTORE_PASS secret."
+            exit 1
           fi
+          KS_FILE="$RUNNER_TEMP/scene-scope-upload.p12"
+          printf '%s' "$KS_B64" | tr -d ' \t\r\n' | base64 -d > "$KS_FILE"
+          echo "Decoded keystore size: $(wc -c < "$KS_FILE") bytes"
+          DETECTED_ALIAS=$(keytool -list -keystore "$KS_FILE" -storetype PKCS12 -storepass "$KS_PASS" | awk -F',' '/PrivateKeyEntry/{print $1; exit}')
+          if [ -z "$DETECTED_ALIAS" ]; then
+            echo "::error::No PrivateKeyEntry found in decoded PKCS12 keystore (check secret or password)."
+            exit 1
+          fi
+          ALIAS="${KS_ALIAS:-$DETECTED_ALIAS}"
+          # Verify the chosen alias actually resolves in the keystore (and print public cert fingerprints only)
+          keytool -list -v -keystore "$KS_FILE" -storetype PKCS12 -storepass "$KS_PASS" -alias "$ALIAS" | grep -E "Alias name:|Entry type:|Owner:|Valid from:|SHA1:|SHA256:"
+          echo "SCENE_KEYSTORE_PATH=$KS_FILE" >> "$GITHUB_ENV"
+          echo "SCENE_KEY_ALIAS_RESOLVED=$ALIAS" >> "$GITHUB_ENV"
+          echo "Permanent keystore validated successfully."
 
       - name: Install Android API 35 & Build Tools
         run: |
@@ -64,13 +69,56 @@ jobs:
 
       - name: Build Debug & Release APK
         working-directory: scene-scope
-        run: gradle --no-daemon assembleDebug assembleRelease --stacktrace
+        env:
+          SCENE_KEYSTORE_PATH: ${{ runner.temp }}/scene-scope-upload.p12
+          SCENE_KEYSTORE_PASS: ${{ secrets.SCENE_KEYSTORE_PASS }}
+          SCENE_KEY_ALIAS: ${{ env.SCENE_KEY_ALIAS_RESOLVED }}
+          SCENE_REQUIRE_SIGNING: "true"
+        run: |
+          gradle --no-daemon \
+            -PsceneKeystorePath="$SCENE_KEYSTORE_PATH" \
+            -PsceneKeystoreAlias="$SCENE_KEY_ALIAS" \
+            assembleDebug assembleRelease --stacktrace
+
+      - name: Verify APK signatures with apksigner
+        env:
+          EXPECTED_SHA1: "284FA26C20A5EEAFC68430266DDFA316161927BB"
+        run: |
+          APKSIGNER="${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools/35.0.0/apksigner"
+          echo "=== Release APK dir ==="
+          ls -lh scene-scope/app/build/outputs/apk/release/
+          echo "=== Debug APK dir ==="
+          ls -lh scene-scope/app/build/outputs/apk/debug/
+
+          RELEASE_APK="scene-scope/app/build/outputs/apk/release/app-release.apk"
+          DEBUG_APK="scene-scope/app/build/outputs/apk/debug/app-debug.apk"
+
+          if [ ! -f "$RELEASE_APK" ]; then
+            echo "::error::Signed app-release.apk was not generated!"
+            exit 1
+          fi
+          if [ ! -f "$DEBUG_APK" ]; then
+            echo "::error::app-debug.apk was not generated!"
+            exit 1
+          fi
+
+          for APK in "$RELEASE_APK" "$DEBUG_APK"; do
+            echo "--- Verifying $APK ---"
+            OUT=$("$APKSIGNER" verify --verbose --print-certs "$APK")
+            echo "$OUT"
+            ACTUAL_SHA1=$(echo "$OUT" | awk '/SHA-1 digest:/{print toupper($NF); exit}')
+            if [ "$ACTUAL_SHA1" != "$EXPECTED_SHA1" ]; then
+              echo "::error::Signature SHA-1 mismatch for $APK (got '$ACTUAL_SHA1', expected '$EXPECTED_SHA1')"
+              exit 1
+            fi
+          done
+          echo "BOTH Debug and Release APKs verified signed with Scene Scope permanent key!"
 
       - name: Upload Scene Scope Debug APK
         uses: actions/upload-artifact@v4
         with:
           name: SceneScope-Debug-APK
-          path: scene-scope/app/build/outputs/apk/debug/*.apk
+          path: scene-scope/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 90
 
@@ -78,6 +126,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: SceneScope-Release-APK
-          path: scene-scope/app/build/outputs/apk/release/*.apk
-          if-no-files-found: warn
+          path: scene-scope/app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
           retention-days: 90
