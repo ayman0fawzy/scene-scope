@@ -30,6 +30,26 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      - name: Decode permanent signing keystore (if configured in GitHub Secrets)
+        env:
+          KS_B64: ${{ secrets.SCENE_KEYSTORE_B64 }}
+          KS_PASS: ${{ secrets.SCENE_KEYSTORE_PASS }}
+          KS_ALIAS: ${{ secrets.SCENE_KEY_ALIAS }}
+        run: |
+          if [ -n "$KS_B64" ] && [ -n "$KS_PASS" ]; then
+            echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/scene-scope-upload.p12"
+            ALIAS="$KS_ALIAS"
+            if [ -z "$ALIAS" ]; then
+              ALIAS=$(keytool -list -keystore "$RUNNER_TEMP/scene-scope-upload.p12" -storetype PKCS12 -storepass "$KS_PASS" | awk -F',' '/PrivateKeyEntry/{print $1; exit}')
+            fi
+            echo "SCENE_KEYSTORE_PATH=$RUNNER_TEMP/scene-scope-upload.p12" >> "$GITHUB_ENV"
+            echo "SCENE_KEYSTORE_PASS=$KS_PASS" >> "$GITHUB_ENV"
+            echo "SCENE_KEYSTORE_ALIAS=${ALIAS:-scenescope}" >> "$GITHUB_ENV"
+            echo "Permanent keystore enabled (alias=${ALIAS:-scenescope})"
+          else
+            echo "::warning::SCENE_KEYSTORE_B64 secret not set yet — building with ephemeral debug key / unsigned release."
+          fi
+
       - name: Install Android API 35 & Build Tools
         run: |
           SDKMGR=$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools" -name sdkmanager | head -n 1)
@@ -42,7 +62,7 @@ jobs:
         with:
           gradle-version: "8.10.2"
 
-      - name: Build Debug & Unsigned Release APK
+      - name: Build Debug & Release APK
         working-directory: scene-scope
         run: gradle --no-daemon assembleDebug assembleRelease --stacktrace
 
@@ -54,10 +74,10 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
-      - name: Upload Scene Scope Release APK (unsigned)
+      - name: Upload Scene Scope Release APK
         uses: actions/upload-artifact@v4
         with:
-          name: SceneScope-Release-Unsigned-APK
+          name: SceneScope-Release-APK
           path: scene-scope/app/build/outputs/apk/release/*.apk
           if-no-files-found: warn
           retention-days: 90
