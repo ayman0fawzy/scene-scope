@@ -1,0 +1,72 @@
+name: SceneScope
+options:
+  bundleIdPrefix: com.scenephotoclub
+  deploymentTarget:
+    iOS: "16.0"
+  xcodeVersion: "15.4"
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    ENABLE_BITCODE: false
+    DEVELOPMENT_TEAM: ""
+    CODE_SIGNING_ALLOWED: false
+    PRODUCT_NAME: SceneScope
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  SceneScope:
+    type: application
+    platform: iOS
+    sources:
+      - path: SceneScope
+    info:
+      path: SceneScope/Info.plist
+      properties:
+        CFBundleDisplayName: Scene Scope
+        CFBundleShortVersionString: "1.0.0"
+        CFBundleVersion: "1"
+        UILaunchScreen:
+          UIColorName: ""
+        UIRequiresFullScreen: true
+        UIStatusBarHidden: true
+        UIViewControllerBasedStatusBarAppearance: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+          - UIInterfaceOrientationPortrait
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+        NSLocalNetworkUsageDescription: "Scene Scope connects directly over Wi-Fi to Nikon, Canon, and Sony cameras on your local network for live view and remote control."
+        NSPhotoLibraryAddUsageDescription: "Scene Scope saves captured monitor snapshots to your Photos library."
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+          NSAllowsArbitraryLoads: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.scenephotoclub.scope.ios
+        INFOPLIST_FILE: SceneScope/Info.plist
+  SceneScopeTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: SceneScopeTests
+    dependencies:
+      - target: SceneScope
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.scenephotoclub.scope.ios.tests
+        GENERATE_INFOPLIST_FILE: true
+schemes:
+  SceneScope:
+    build:
+      targets:
+        SceneScope: all
+        SceneScopeTests: [test]
+    test:
+      targets:
+        - SceneScopeTests
+
